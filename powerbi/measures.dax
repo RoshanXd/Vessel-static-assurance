@@ -1,0 +1,74 @@
+// Vessel Static Data Assurance: Power BI measures
+// Model: star schema written by scripts/run_pipeline.py to data/output/powerbi/
+// Relationships: dim_vessel[vessel_id] 1-* fact_finding[vessel_id]; dim_rule[rule_id] 1-* fact_finding[rule_id];
+//                dim_date[date] 1-* fact_finding[detected_date] (active), due_date and closed_date (inactive)
+
+Profiles = DISTINCTCOUNT ( dim_vessel[vessel_id] )
+
+Findings = COUNTROWS ( fact_finding )
+
+Open Findings =
+CALCULATE ( [Findings], fact_finding[status] IN { "Open", "Under review" } )
+
+Critical Open =
+CALCULATE ( [Open Findings], fact_finding[severity] = "Critical" )
+
+Overdue Findings =
+CALCULATE (
+    [Open Findings],
+    FILTER ( fact_finding, fact_finding[due_date] < TODAY () )
+)
+
+Profiles Red =
+CALCULATE ( DISTINCTCOUNT ( fact_vessel_score[vessel_id] ), fact_vessel_score[planning_readiness] = "Red" )
+
+Profiles Fit For Planning =
+CALCULATE ( DISTINCTCOUNT ( fact_vessel_score[vessel_id] ), fact_vessel_score[planning_readiness] = "Green" )
+
+Fit For Planning % = DIVIDE ( [Profiles Fit For Planning], [Profiles] )
+
+Avg DQ Score = AVERAGE ( fact_vessel_score[dq_score] )
+
+Avg Accuracy % = AVERAGE ( fact_vessel_score[accuracy] ) / 100
+
+Avg Completeness % = AVERAGE ( fact_vessel_score[completeness] ) / 100
+
+Avg Consistency % = AVERAGE ( fact_vessel_score[consistency] ) / 100
+
+Findings per Profile = DIVIDE ( [Findings], [Profiles] )
+
+// Pareto: cumulative share of findings by rule (use with dim_rule[rule_id] on the axis, sorted by Findings desc)
+Findings Cumulative % =
+VAR CurrentCount = [Findings]
+VAR RulesAtOrAbove =
+    FILTER (
+        ALLSELECTED ( dim_rule[rule_id] ),
+        CALCULATE ( [Findings] ) >= CurrentCount
+    )
+RETURN
+    DIVIDE (
+        SUMX ( RulesAtOrAbove, CALCULATE ( [Findings] ) ),
+        CALCULATE ( [Findings], ALLSELECTED ( dim_rule[rule_id] ) )
+    )
+
+Closed Findings =
+CALCULATE ( [Findings], fact_finding[status] IN { "Rectified", "Accepted as-is", "False positive" } )
+
+Closed On Time % =
+VAR OnTime =
+    CALCULATE (
+        [Closed Findings],
+        FILTER ( fact_finding, NOT ISBLANK ( fact_finding[closed_date] ) && fact_finding[closed_date] <= fact_finding[due_date] )
+    )
+RETURN DIVIDE ( OnTime, [Closed Findings] )
+
+Findings Closed (by close date) =
+CALCULATE ( [Closed Findings], USERELATIONSHIP ( dim_date[date], fact_finding[closed_date] ) )
+
+False Positive Rate =
+DIVIDE ( CALCULATE ( [Findings], fact_finding[status] = "False positive" ), [Closed Findings] )
+
+// Recurrence (needs two audit cycles in fact_finding)
+Findings C1 = CALCULATE ( [Findings], fact_finding[audit_cycle] = "C1" )
+Findings C2 = CALCULATE ( [Findings], fact_finding[audit_cycle] = "C2" )
+Change vs Previous Cycle = [Findings C2] - [Findings C1]
